@@ -1,6 +1,9 @@
 # vX.Y.Z のタグを push すると、5 つの target のバイナリを作り、GitHub Release に載せます。
 # そのあと、大きい版のタグ（v1 など）を、その版のコミットへ動かします（uses: RustSecJP/check@v1 のため）。
-# 使うのは GitHub の runner と GITHUB_TOKEN だけです（ほかのサービスや secrets は使いません）。
+# 使うのは GitHub の runner と GITHUB_TOKEN だけです。ただし、次の secrets があるときだけ、
+# macOS のバイナリに Developer ID で署名し、Apple の公証（notarization）に出します。無ければ今までどおり署名しません。
+#   MACOS_CERT_P12_BASE64, MACOS_CERT_PASSWORD, KEYCHAIN_PASSWORD   Developer ID Application の証明書
+#   NOTARY_KEY_ID, NOTARY_ISSUER_ID, NOTARY_KEY_P8_BASE64           App Store Connect の API キー（notarytool 用）
 #
 # 載せるもの（名前に版番号を入れないので、releases/latest/download/<名前> で取れます）:
 #   rustsecjp-check-<os>-<arch>.tar.gz（Windows は .zip）… バイナリ、README.md、README.ja.md、LICENSE-*
@@ -18,6 +21,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  SIGNING: ${{ secrets.MACOS_CERT_P12_BASE64 != '' && secrets.MACOS_CERT_PASSWORD != '' && secrets.KEYCHAIN_PASSWORD != '' }}
+  NOTARY: ${{ secrets.NOTARY_KEY_ID != '' && secrets.NOTARY_ISSUER_ID != '' && secrets.NOTARY_KEY_P8_BASE64 != '' }}
 
 jobs:
   build:
@@ -65,6 +70,37 @@ jobs:
           "target/${{ matrix.target }}/release/rustsecjp-check" --version
           "target/${{ matrix.target }}/release/rustsecjp-check" --no-osv --no-incidents \
             --lockfile tests/fixtures/lockfiles/typosquat/Cargo.lock --fail-on never > /dev/null
+
+      - name: Import the Developer ID certificate
+        if: runner.os == 'macOS' && env.SIGNING == 'true'
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: ./scripts/signing/import-cert.sh
+
+      # 単体のバイナリには staple できません。zip にして公証に出すと記録が登録され、Gatekeeper はそれをネットで確かめます。
+      # 署名したバイナリを、そのまま tar.gz に入れます。
+      - name: Sign and notarize the macOS binary
+        if: runner.os == 'macOS' && env.SIGNING == 'true'
+        env:
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+          NOTARY_KEY_P8_BASE64: ${{ secrets.NOTARY_KEY_P8_BASE64 }}
+        run: |
+          set -euo pipefail
+          bin="target/${{ matrix.target }}/release/rustsecjp-check"
+          codesign --force --options runtime --timestamp --identifier io.github.rustsecjp.check \
+            --sign "$SIGN_IDENTITY" "$bin"
+          codesign --verify --strict --verbose=2 "$bin"
+          codesign -dv --verbose=2 "$bin" 2>&1 | grep -E "Authority|TeamIdentifier|Timestamp|flags"
+          if [ "$NOTARY" = true ]; then
+            ditto -c -k "$bin" "$RUNNER_TEMP/rustsecjp-check.zip"
+            ./scripts/signing/notarize.sh "$RUNNER_TEMP/rustsecjp-check.zip"
+            spctl -a -vv -t install "$bin" || echo "::notice::spctl は単体のバイナリを判定しないことがあります。上の公証が通っていれば問題ありません"
+          else
+            echo "::warning::NOTARY_* の secrets が無いので、署名だけして公証はしていません"
+          fi
 
       - name: Package
         shell: bash

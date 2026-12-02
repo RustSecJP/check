@@ -53,7 +53,7 @@ That is all. No `actions/checkout` and no Rust toolchain are needed. On every pu
 3. posts **one** comment and updates it on later pushes, and writes the same report to the job summary,
 4. fails the job if `fail-on` matches, so you can make it a required check.
 
-`@v1` always runs the newest 1.x release. Pin `@v1.0.0` (or a commit SHA) to stay on one version.
+`@v1` always runs the newest 1.x release. Pin `@v1.0.1` (or a commit SHA) to stay on one version.
 [`examples/workflow.yml`](examples/workflow.yml) is a fuller example that also re-runs the check when a maintainer comments `@rustsecjp-bot check`.
 
 | Input | Default | Meaning |
